@@ -223,6 +223,11 @@ public class Wall extends WallpaperService {
             return (float) Math.atan2(Math.sin(value), Math.cos(value));
         }
 
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
+            // No calibration UI is needed; rotation-vector updates drive the wallpaper.
+        }
+
         private float clamp(float value, float min, float max) {
             return Math.max(min, Math.min(max, value));
         }
