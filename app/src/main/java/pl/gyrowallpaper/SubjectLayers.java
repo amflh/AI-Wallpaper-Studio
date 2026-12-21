@@ -81,12 +81,15 @@ final class SubjectLayers {
         int height = source.getHeight();
         int count = width * height;
         FloatBuffer confidenceMask = result.getForegroundConfidenceMask();
-        if (confidenceMask == null || confidenceMask.remaining() < count) {
+        if (confidenceMask == null) {
             throw new IOException("Brak maski obiektu");
+        }
+        confidenceMask.rewind();
+        if (confidenceMask.remaining() < count) {
+            throw new IOException("Maska obiektu ma nieprawidłowy rozmiar");
         }
 
         float[] confidence = new float[count];
-        confidenceMask.rewind();
         confidenceMask.get(confidence, 0, count);
 
         int[] sourcePixels = new int[count];
