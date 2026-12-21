@@ -300,11 +300,24 @@ public class Main extends Activity {
     }
 
     private void chooseImage() {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        // Prefer the device's default gallery, not the document picker.
+        Intent intent = new Intent(Intent.ACTION_PICK,
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI);
         intent.setType("image/*");
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivityForResult(intent, PICK_IMAGE);
+        try {
+            startActivityForResult(intent, PICK_IMAGE);
+        } catch (android.content.ActivityNotFoundException e) {
+            Intent fallback = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            fallback.setType("image/*");
+            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+            fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try {
+                startActivityForResult(fallback, PICK_IMAGE);
+            } catch (android.content.ActivityNotFoundException missing) {
+                Toast.makeText(this, "Brak aplikacji do wyboru zdjęć.", Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     @Override
