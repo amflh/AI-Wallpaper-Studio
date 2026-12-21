@@ -5,6 +5,7 @@ on:
     paths:
       - 'app/**'
       - '*.gradle'
+      - 'gradle.properties'
       - '.github/workflows/android.yml'
 permissions:
   contents: read
