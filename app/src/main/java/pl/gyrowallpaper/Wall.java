@@ -160,7 +160,6 @@ public class Wall extends WallpaperService {
 
             float[] rotationMatrix = new float[9];
             float[] remappedMatrix = new float[9];
-            float[] orientation = new float[3];
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values);
 
             int axisX = SensorManager.AXIS_X;
@@ -185,25 +184,20 @@ public class Wall extends WallpaperService {
             if (!SensorManager.remapCoordinateSystem(rotationMatrix, axisX, axisY, remappedMatrix)) {
                 return;
             }
-            SensorManager.getOrientation(remappedMatrix, orientation);
-            float roll = orientation[2];
-            float pitch = orientation[1];
-
+            // The gravity vector in display coordinates avoids Euler-angle
+            // discontinuities and treats left/right and up/down symmetrically.
+            float tiltX = remappedMatrix[6];
+            float tiltY = remappedMatrix[7];
             if (!calibrated) {
-                baseRoll = roll;
-                basePitch = pitch;
+                baseRoll = tiltX;
+                basePitch = tiltY;
                 calibrated = true;
                 return;
             }
-
-            float deltaRoll = wrapAngle(roll - baseRoll);
-            float deltaPitch = wrapAngle(pitch - basePitch);
             float strength = getSharedPreferences("wall", MODE_PRIVATE)
                     .getInt("strength", 8) / 20f;
-
-            // Gentle travel with a smaller background shift and a stronger subject shift.
-            targetX = clamp(-deltaRoll / 0.55f, -1f, 1f) * strength * 0.45f;
-            targetY = clamp(deltaPitch / 0.55f, -1f, 1f) * strength * 0.45f;
+            targetX = clamp((tiltX - baseRoll) / 0.55f, -1f, 1f) * strength;
+            targetY = clamp(-(tiltY - basePitch) / 0.55f, -1f, 1f) * strength;
         }
 
         private float wrapAngle(float value) {
@@ -237,33 +231,24 @@ public class Wall extends WallpaperService {
                                 height / background.getHeight()) * 1.15f;
                         float bitmapWidth = background.getWidth() * scale;
                         float bitmapHeight = background.getHeight() * scale;
-                        float overflowX = Math.max(0f, bitmapWidth - width);
-                        float overflowY = Math.max(0f, bitmapHeight - height);
                         float centerLeft = (width - bitmapWidth) / 2f;
                         float centerTop = (height - bitmapHeight) / 2f;
-
-                        if (foreground != null && !foreground.isRecycled()) {
-                            float backgroundLeft = centerLeft + currentX * overflowX * 0.16f;
-                            float backgroundTop = centerTop + currentY * overflowY * 0.16f;
-                            canvas.drawBitmap(background, null,
-                                    new RectF(backgroundLeft, backgroundTop,
-                                            backgroundLeft + bitmapWidth,
-                                            backgroundTop + bitmapHeight),
-                                    backgroundPaint);
-
-                            float foregroundLeft = centerLeft + currentX * overflowX * 1.20f;
-                            float foregroundTop = centerTop + currentY * overflowY * 1.20f;
+                        // Equal travel in both directions; independent of image aspect ratio.
+                        float dx = currentX * width * 0.025f;
+                        float dy = currentY * height * 0.025f;
+                        boolean layered = foreground != null && !foreground.isRecycled();
+                        float bgFactor = layered ? 0.15f : 1f;
+                        float left = centerLeft + dx * bgFactor;
+                        float top = centerTop + dy * bgFactor;
+                        canvas.drawBitmap(background, null,
+                                new RectF(left, top, left + bitmapWidth, top + bitmapHeight),
+                                backgroundPaint);
+                        if (layered) {
+                            float fgLeft = centerLeft + dx;
+                            float fgTop = centerTop + dy;
                             canvas.drawBitmap(foreground, null,
-                                    new RectF(foregroundLeft, foregroundTop,
-                                            foregroundLeft + bitmapWidth,
-                                            foregroundTop + bitmapHeight),
-                                    foregroundPaint);
-                        } else {
-                            float left = centerLeft + currentX * overflowX * 0.50f;
-                            float top = centerTop + currentY * overflowY * 0.50f;
-                            canvas.drawBitmap(background, null,
-                                    new RectF(left, top, left + bitmapWidth, top + bitmapHeight),
-                                    backgroundPaint);
+                                    new RectF(fgLeft, fgTop, fgLeft + bitmapWidth,
+                                            fgTop + bitmapHeight), foregroundPaint);
                         }
                     }
                 }
