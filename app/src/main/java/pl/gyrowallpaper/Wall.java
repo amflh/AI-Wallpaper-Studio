@@ -1,0 +1,14 @@
+package pl.gyrowallpaper;
+import android.service.wallpaper.WallpaperService;import android.view.*;import android.graphics.*;import android.hardware.*;import android.os.*;import android.content.*;import android.net.Uri;import java.io.*;
+public class Wall extends WallpaperService {
+ static Bitmap decode(ContentResolver cr,Uri uri)throws IOException{BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=cr.openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0)return null;int sample=1;while(o.outWidth/sample>2048||o.outHeight/sample>2048)sample*=2;o.inJustDecodeBounds=false;o.inSampleSize=sample;try(InputStream in=cr.openInputStream(uri)){return BitmapFactory.decodeStream(in,null,o);}}
+ public Engine onCreateEngine(){return new Motion();}
+ class Motion extends Engine implements SensorEventListener{
+ final SensorManager sm=(SensorManager)getSystemService(SENSOR_SERVICE);final Handler h=new Handler(Looper.getMainLooper());final Paint paint=new Paint(3);Bitmap bmp;boolean visible,calibrated;float baseX,baseY,dx,dy,x,y;final Runnable frame=()->draw();
+ public void onVisibilityChanged(boolean v){visible=v;if(v){bmp=BitmapFactory.decodeFile(new File(getFilesDir(),"wall.jpg").getPath());calibrated=false;Sensor s=sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);if(s==null)s=sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);if(s!=null)sm.registerListener(this,s,SensorManager.SENSOR_DELAY_GAME);draw();}else{sm.unregisterListener(this);h.removeCallbacks(frame);}}
+ public void onSurfaceDestroyed(SurfaceHolder holder){visible=false;sm.unregisterListener(this);h.removeCallbacks(frame);super.onSurfaceDestroyed(holder);}
+ public void onSensorChanged(SensorEvent e){float[] m=new float[9],a=new float[3];SensorManager.getRotationMatrixFromVector(m,e.values);SensorManager.getOrientation(m,a);float xx=a[2],yy=a[1];if(!calibrated){baseX=xx;baseY=yy;calibrated=true;}float strength=getSharedPreferences("wall",0).getInt("strength",45)/100f;dx=clamp(angle(xx-baseX)*strength,-1,1);dy=clamp(angle(yy-baseY)*strength,-1,1);}
+ float angle(float a){return (float)Math.atan2(Math.sin(a),Math.cos(a));}float clamp(float a,float lo,float hi){return Math.max(lo,Math.min(hi,a));}public void onAccuracyChanged(Sensor s,int a){}
+ void draw(){if(!visible)return;x+=(dx-x)*.16f;y+=(dy-y)*.16f;SurfaceHolder sh=getSurfaceHolder();Canvas c=null;try{c=sh.lockCanvas();if(c!=null){c.drawColor(0xff101014);if(bmp!=null){float w=c.getWidth(),h=c.getHeight();float scale=Math.max(w/bmp.getWidth(),h/bmp.getHeight())*1.12f;float bw=bmp.getWidth()*scale,bh=bmp.getHeight()*scale;float left=(w-bw)/2+x*(bw-w)/2,top=(h-bh)/2+y*(bh-h)/2;c.drawBitmap(bmp,null,new RectF(left,top,left+bw,top+bh),paint);}}}catch(Exception ignored){}finally{if(c!=null)try{sh.unlockCanvasAndPost(c);}catch(Exception ignored){}}h.removeCallbacks(frame);if(visible)h.postDelayed(frame,33);}
+ }
+}
