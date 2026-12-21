@@ -18,9 +18,9 @@ import android.service.wallpaper.WallpaperService;
 import android.view.SurfaceHolder;
 import android.view.WindowManager;
 
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.File;
 
 public class Wall extends WallpaperService {
     static Bitmap decode(ContentResolver resolver, Uri uri) throws IOException {
@@ -53,8 +53,13 @@ public class Wall extends WallpaperService {
         private final SensorManager sensors =
                 (SensorManager) getSystemService(Context.SENSOR_SERVICE);
         private final Handler handler = new Handler(Looper.getMainLooper());
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private Bitmap wallpaper;
+        private final Paint backgroundPaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final Paint foregroundPaint =
+                new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+        private Bitmap background;
+        private Bitmap foreground;
         private boolean visible;
         private boolean calibrated;
         private float baseRoll;
@@ -64,11 +69,7 @@ public class Wall extends WallpaperService {
         private float currentX;
         private float currentY;
 
-        private final Runnable frame = new Runnable() {
-            @Override public void run() {
-                drawFrame();
-            }
-        };
+        private final Runnable frame = this::drawFrame;
 
         @Override
         public void onVisibilityChanged(boolean isVisible) {
@@ -81,21 +82,40 @@ public class Wall extends WallpaperService {
                 handler.removeCallbacks(frame);
                 handler.post(frame);
             } else {
-                sensors.unregisterListener(this);
+                if (sensors != null) sensors.unregisterListener(this);
                 handler.removeCallbacks(frame);
             }
         }
 
         private void loadWallpaper() {
-            File file = new File(getFilesDir(), "wall.jpg");
-            Bitmap newBitmap = BitmapFactory.decodeFile(file.getAbsolutePath());
-            if (newBitmap != null) {
-                if (wallpaper != null && !wallpaper.isRecycled()) wallpaper.recycle();
-                wallpaper = newBitmap;
+            File layeredBackground = new File(getFilesDir(), "wall_bg.jpg");
+            File original = new File(getFilesDir(), "wall.jpg");
+            File selected = layeredBackground.exists() ? layeredBackground : original;
+
+            Bitmap newBackground = BitmapFactory.decodeFile(selected.getAbsolutePath());
+            Bitmap newForeground = BitmapFactory.decodeFile(
+                    new File(getFilesDir(), "wall_fg.png").getAbsolutePath());
+
+            if (newBackground == null) {
+                newBackground = BitmapFactory.decodeFile(original.getAbsolutePath());
+                if (newForeground != null) {
+                    newForeground.recycle();
+                    newForeground = null;
+                }
+            }
+
+            if (newBackground != null) {
+                recycle(background);
+                recycle(foreground);
+                background = newBackground;
+                foreground = newForeground;
+            } else {
+                recycle(newForeground);
             }
         }
 
         private void registerMotionSensor() {
+            if (sensors == null) return;
             sensors.unregisterListener(this);
             Sensor sensor = sensors.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
             if (sensor == null) sensor = sensors.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
@@ -113,7 +133,7 @@ public class Wall extends WallpaperService {
         @Override
         public void onSurfaceDestroyed(SurfaceHolder holder) {
             visible = false;
-            sensors.unregisterListener(this);
+            if (sensors != null) sensors.unregisterListener(this);
             handler.removeCallbacks(frame);
             super.onSurfaceDestroyed(holder);
         }
@@ -121,16 +141,22 @@ public class Wall extends WallpaperService {
         @Override
         public void onDestroy() {
             visible = false;
-            sensors.unregisterListener(this);
+            if (sensors != null) sensors.unregisterListener(this);
             handler.removeCallbacks(frame);
-            if (wallpaper != null && !wallpaper.isRecycled()) wallpaper.recycle();
-            wallpaper = null;
+            recycle(background);
+            recycle(foreground);
+            background = null;
+            foreground = null;
             super.onDestroy();
+        }
+
+        private void recycle(Bitmap bitmap) {
+            if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
         }
 
         @Override
         public void onSensorChanged(SensorEvent event) {
-            if (event == null || event.values == null) return;
+            if (event == null || event.values == null || event.values.length < 3) return;
 
             float[] rotationMatrix = new float[9];
             float[] remappedMatrix = new float[9];
@@ -153,7 +179,7 @@ public class Wall extends WallpaperService {
                     axisY = SensorManager.AXIS_X;
                 }
             } catch (Exception ignored) {
-                // Keep the natural portrait coordinate system.
+                // Use portrait axes when display rotation cannot be read.
             }
 
             if (!SensorManager.remapCoordinateSystem(rotationMatrix, axisX, axisY, remappedMatrix)) {
@@ -175,9 +201,9 @@ public class Wall extends WallpaperService {
             float strength = getSharedPreferences("wall", MODE_PRIVATE)
                     .getInt("strength", 8) / 20f;
 
-            // Limit the response to a small fraction of the available image overscan.
-            targetX = clamp(-deltaRoll / 0.70f, -1f, 1f) * strength * 0.35f;
-            targetY = clamp(deltaPitch / 0.70f, -1f, 1f) * strength * 0.35f;
+            // Gentle travel with a smaller background shift and a stronger subject shift.
+            targetX = clamp(-deltaRoll / 0.55f, -1f, 1f) * strength * 0.45f;
+            targetY = clamp(deltaPitch / 0.55f, -1f, 1f) * strength * 0.45f;
         }
 
         private float wrapAngle(float value) {
@@ -194,9 +220,9 @@ public class Wall extends WallpaperService {
         private void drawFrame() {
             if (!visible) return;
 
-            // A quicker response keeps the movement visually in step with the phone.
-            currentX += (targetX - currentX) * 0.34f;
-            currentY += (targetY - currentY) * 0.34f;
+            // Fast damping reduces visible lag without making the movement twitchy.
+            currentX += (targetX - currentX) * 0.72f;
+            currentY += (targetY - currentY) * 0.72f;
 
             SurfaceHolder holder = getSurfaceHolder();
             Canvas canvas = null;
@@ -204,19 +230,41 @@ public class Wall extends WallpaperService {
                 canvas = holder.lockCanvas();
                 if (canvas != null) {
                     canvas.drawColor(0xff10151c);
-                    if (wallpaper != null && !wallpaper.isRecycled()) {
+                    if (background != null && !background.isRecycled()) {
                         float width = canvas.getWidth();
                         float height = canvas.getHeight();
-                        float scale = Math.max(width / wallpaper.getWidth(),
-                                height / wallpaper.getHeight()) * 1.10f;
-                        float bitmapWidth = wallpaper.getWidth() * scale;
-                        float bitmapHeight = wallpaper.getHeight() * scale;
+                        float scale = Math.max(width / background.getWidth(),
+                                height / background.getHeight()) * 1.15f;
+                        float bitmapWidth = background.getWidth() * scale;
+                        float bitmapHeight = background.getHeight() * scale;
                         float overflowX = Math.max(0f, bitmapWidth - width);
                         float overflowY = Math.max(0f, bitmapHeight - height);
-                        float left = (width - bitmapWidth) / 2f + currentX * overflowX / 2f;
-                        float top = (height - bitmapHeight) / 2f + currentY * overflowY / 2f;
-                        canvas.drawBitmap(wallpaper, null,
-                                new RectF(left, top, left + bitmapWidth, top + bitmapHeight), paint);
+                        float centerLeft = (width - bitmapWidth) / 2f;
+                        float centerTop = (height - bitmapHeight) / 2f;
+
+                        if (foreground != null && !foreground.isRecycled()) {
+                            float backgroundLeft = centerLeft + currentX * overflowX * 0.16f;
+                            float backgroundTop = centerTop + currentY * overflowY * 0.16f;
+                            canvas.drawBitmap(background, null,
+                                    new RectF(backgroundLeft, backgroundTop,
+                                            backgroundLeft + bitmapWidth,
+                                            backgroundTop + bitmapHeight),
+                                    backgroundPaint);
+
+                            float foregroundLeft = centerLeft + currentX * overflowX * 1.20f;
+                            float foregroundTop = centerTop + currentY * overflowY * 1.20f;
+                            canvas.drawBitmap(foreground, null,
+                                    new RectF(foregroundLeft, foregroundTop,
+                                            foregroundLeft + bitmapWidth,
+                                            foregroundTop + bitmapHeight),
+                                    foregroundPaint);
+                        } else {
+                            float left = centerLeft + currentX * overflowX * 0.50f;
+                            float top = centerTop + currentY * overflowY * 0.50f;
+                            canvas.drawBitmap(background, null,
+                                    new RectF(left, top, left + bitmapWidth, top + bitmapHeight),
+                                    backgroundPaint);
+                        }
                     }
                 }
             } catch (Exception ignored) {
