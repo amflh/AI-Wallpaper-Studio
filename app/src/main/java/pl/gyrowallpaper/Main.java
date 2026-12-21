@@ -186,11 +186,11 @@ public class Main extends Activity {
         });
 
         LinearLayout modeCard = card(page);
-        addSectionTitle(modeCard, "Gdzie ma działać ruch?", "Możesz zachować dotychczasowe ustawienie albo ograniczyć ruch do ekranu blokady.");
+        addSectionTitle(modeCard, "Gdzie ma działać ruch?", "W trybie blokady aplikacja ustawi statyczny obraz na ekranie głównym i otworzy systemowy wybór tapety. Dostępność ruchomej tapety na blokadzie zależy od Nothing OS.");
         modeGroup = new RadioGroup(this);
         modeGroup.setOrientation(LinearLayout.VERTICAL);
         RadioButton both = radio("Oba ekrany", "Ruch na ekranie głównym i blokady", MODE_BOTH);
-        RadioButton lock = radio("Tylko ekran blokady", "Ekran główny dostanie statyczną wersję zdjęcia", MODE_LOCK_ONLY);
+        RadioButton lock = radio("Tylko ekran blokady", "Statyczna tapeta główna + systemowy podgląd blokady", MODE_LOCK_ONLY);
         modeGroup.addView(both);
         modeGroup.addView(lock);
         modeGroup.check(prefs.getInt("mode", MODE_BOTH) == MODE_LOCK_ONLY ? lock.getId() : both.getId());
@@ -203,7 +203,7 @@ public class Main extends Activity {
         LinearLayout infoCard = card(page);
         TextView infoTitle = text("Co robi efekt?", 15, palette.primary, true);
         infoCard.addView(infoTitle);
-        TextView info = text("To subtelna paralaksa: zdjęcie przesuwa się delikatnie względem ekranu, reagując na pochylenie telefonu. Obecna wersja nie wycina automatycznie obiektów ani nie tworzy mapy głębi, więc nie jest to jeszcze pełne 3D.", 13, palette.muted, false);
+        TextView info = text("AI próbuje oddzielić pierwszy plan od tła. Dzięki temu obiekt i tło mogą poruszać się z różną siłą, co daje efekt warstwowej paralaksy 2.5D. To nadal nie jest pełna mapa głębi 3D; jakość wycięcia zależy od zdjęcia i dostępności modelu Google Play.", 13, palette.muted, false);
         LinearLayout.LayoutParams infoParams = params(-1, -2);
         infoParams.topMargin = dp(7);
         infoCard.addView(info, infoParams);
@@ -290,6 +290,10 @@ public class Main extends Activity {
 
     private File activeFile() { return new File(getFilesDir(), "wall.jpg"); }
     private File pendingFile() { return new File(getFilesDir(), "pending.jpg"); }
+    private File activeBackgroundFile() { return new File(getFilesDir(), "wall_bg.jpg"); }
+    private File activeForegroundFile() { return new File(getFilesDir(), "wall_fg.png"); }
+    private File pendingBackgroundFile() { return new File(getFilesDir(), "pending_bg.jpg"); }
+    private File pendingForegroundFile() { return new File(getFilesDir(), "pending_fg.png"); }
 
     private File displayedFile() {
         return pendingFile().exists() ? pendingFile() : activeFile();
@@ -310,10 +314,31 @@ public class Main extends Activity {
         try {
             Bitmap bitmap = Wall.decode(getContentResolver(), data.getData());
             if (bitmap == null) throw new IOException("Nieprawidłowy obraz");
+            deleteQuietly(pendingBackgroundFile());
+            deleteQuietly(pendingForegroundFile());
             writeBitmap(bitmap, pendingFile());
-            bitmap.recycle();
+
+            int maxEdge = 1536;
+            float factor = Math.min(1f, maxEdge / (float) Math.max(bitmap.getWidth(), bitmap.getHeight()));
+            int analysisWidth = Math.max(1, Math.round(bitmap.getWidth() * factor));
+            int analysisHeight = Math.max(1, Math.round(bitmap.getHeight() * factor));
+            Bitmap analysis = (analysisWidth == bitmap.getWidth() && analysisHeight == bitmap.getHeight())
+                    ? bitmap : Bitmap.createScaledBitmap(bitmap, analysisWidth, analysisHeight, true);
+            if (analysis != bitmap) bitmap.recycle();
+
             refreshPreview();
-            status.setText("Zdjęcie wybrane. Tapeta nie została jeszcze zmieniona.");
+            applyButton.setEnabled(false);
+            applyButton.setAlpha(0.45f);
+            imageStatus.setText("AI ODDZIELA OBIEKT OD TŁA…");
+            status.setText("Przygotowuję warstwy obrazu. Pierwsza analiza może potrwać dłużej, bo model może się pobierać.");
+            SubjectLayers.process(getApplicationContext(), analysis,
+                    pendingBackgroundFile(), pendingForegroundFile(),
+                    (success, message) -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        refreshPreview();
+                        status.setText(message + " Tapeta zmieni się dopiero po naciśnięciu „Ustaw tapetę”.");
+                        if (!success) imageStatus.setText("ZDJĘCIE GOTOWE · STANDARDOWY RUCH");
+                    });
         } catch (Exception e) {
             Toast.makeText(this, "Nie udało się odczytać zdjęcia.", Toast.LENGTH_LONG).show();
         }
@@ -342,13 +367,19 @@ public class Main extends Activity {
         }
     }
 
+    private void deleteQuietly(File file) {
+        if (file != null && file.exists() && !file.delete()) file.deleteOnExit();
+    }
+
     private void refreshPreview() {
         File file = displayedFile();
         Bitmap bitmap = file.exists() ? BitmapFactory.decodeFile(file.getAbsolutePath()) : null;
         preview.setImageBitmap(bitmap);
         emptyPreview.setVisibility(bitmap == null ? View.VISIBLE : View.GONE);
         if (imageStatus != null) {
-            if (pendingFile().exists()) imageStatus.setText("WYBRANE ZDJĘCIE · CZEKA NA ZATWIERDZENIE");
+            if (pendingFile().exists() && pendingForegroundFile().exists()) imageStatus.setText("OBIEKT ODDZIELONY PRZEZ AI · CZEKA NA ZATWIERDZENIE");
+            else if (pendingFile().exists()) imageStatus.setText("WYBRANE ZDJĘCIE · CZEKA NA ZATWIERDZENIE");
+            else if (activeFile().exists() && activeForegroundFile().exists()) imageStatus.setText("AKTYWNA TAPETA · EFEKT WARSTWOWY 2.5D");
             else if (activeFile().exists()) imageStatus.setText("AKTUALNIE UŻYWANA TAPETA");
             else imageStatus.setText("NIE WYBRANO JESZCZE ZDJĘCIA");
         }
@@ -366,6 +397,15 @@ public class Main extends Activity {
             if (pendingFile().exists()) {
                 copy(pendingFile(), activeFile());
                 if (!pendingFile().delete()) pendingFile().deleteOnExit();
+                if (pendingBackgroundFile().exists() && pendingForegroundFile().exists()) {
+                    copy(pendingBackgroundFile(), activeBackgroundFile());
+                    copy(pendingForegroundFile(), activeForegroundFile());
+                } else {
+                    deleteQuietly(activeBackgroundFile());
+                    deleteQuietly(activeForegroundFile());
+                }
+                deleteQuietly(pendingBackgroundFile());
+                deleteQuietly(pendingForegroundFile());
             }
 
             int mode = prefs.getInt("mode", MODE_BOTH);
