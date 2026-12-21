@@ -376,9 +376,11 @@ public class Main extends Activity {
                 WallpaperManager manager = WallpaperManager.getInstance(this);
                 manager.setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM);
                 bitmap.recycle();
-                manager.setWallpaperComponent(component, WallpaperManager.FLAG_LOCK);
-                status.setText("Gotowe. Ekran główny jest statyczny, ruch działa na blokadzie.");
-                Toast.makeText(this, "Tapeta ustawiona: ruch tylko na ekranie blokady.", Toast.LENGTH_LONG).show();
+                Intent intent = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
+                intent.putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, component);
+                startActivity(intent);
+                status.setText("Ekran główny ustawiono statycznie. W podglądzie systemowym wybierz ekran blokady, jeśli Nothing OS udostępnia taką opcję. Android może nie obsługiwać osobnej ruchomej tapety tylko na blokadzie.");
+                Toast.makeText(this, "Wybierz ekran blokady w podglądzie systemowym, jeśli ta opcja jest dostępna.", Toast.LENGTH_LONG).show();
                 refreshPreview();
             } else {
                 Intent intent = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
