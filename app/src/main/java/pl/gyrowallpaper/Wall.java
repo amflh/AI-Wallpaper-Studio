@@ -194,10 +194,8 @@ public class Wall extends WallpaperService {
                 calibrated = true;
                 return;
             }
-            float strength = getSharedPreferences("wall", MODE_PRIVATE)
-                    .getInt("strength", 8) / 20f;
-            targetX = clamp((tiltX - baseRoll) / 0.55f, -1f, 1f) * strength;
-            targetY = clamp(-(tiltY - basePitch) / 0.55f, -1f, 1f) * strength;
+            targetX = clamp((tiltX - baseRoll) / 0.55f, -1f, 1f);
+            targetY = clamp(-(tiltY - basePitch) / 0.55f, -1f, 1f);
         }
 
         private float wrapAngle(float value) {
@@ -234,8 +232,14 @@ public class Wall extends WallpaperService {
                         float centerLeft = (width - bitmapWidth) / 2f;
                         float centerTop = (height - bitmapHeight) / 2f;
                         // Equal travel in both directions; independent of image aspect ratio.
-                        float dx = currentX * width * 0.025f;
-                        float dy = currentY * height * 0.025f;
+                        // Read at render time so the slider changes the active wallpaper.
+                        float strength = getSharedPreferences("wall", MODE_PRIVATE)
+                                .getInt("strength", 8) / 20f;
+                        float screenWidth = getResources().getDisplayMetrics().widthPixels;
+                        float screenHeight = getResources().getDisplayMetrics().heightPixels;
+                        // Use the display, not the oversized launcher surface, as the unit.
+                        float dx = currentX * screenWidth * 0.012f * strength;
+                        float dy = currentY * screenHeight * 0.012f * strength;
                         boolean layered = foreground != null && !foreground.isRecycled();
                         float bgFactor = layered ? 0.15f : 1f;
                         float left = centerLeft + dx * bgFactor;
