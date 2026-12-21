@@ -15,6 +15,8 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.service.wallpaper.WallpaperService;
+import android.util.DisplayMetrics;
+import android.view.Display;
 import android.view.SurfaceHolder;
 import android.view.WindowManager;
 
@@ -52,6 +54,8 @@ public class Wall extends WallpaperService {
     private final class MotionEngine extends Engine implements SensorEventListener {
         private final SensorManager sensors =
                 (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+        private final WindowManager windowManager =
+                (WindowManager) getSystemService(WINDOW_SERVICE);
         private final Handler handler = new Handler(Looper.getMainLooper());
         private final Paint backgroundPaint =
                 new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -68,6 +72,8 @@ public class Wall extends WallpaperService {
         private float targetY;
         private float currentX;
         private float currentY;
+        private float xOffset = 0.5f;
+        private float yOffset = 0.5f;
 
         private final Runnable frame = this::drawFrame;
 
@@ -85,6 +91,14 @@ public class Wall extends WallpaperService {
                 if (sensors != null) sensors.unregisterListener(this);
                 handler.removeCallbacks(frame);
             }
+        }
+
+        @Override
+        public void onOffsetsChanged(float x, float y, float xStep, float yStep,
+                                     int xPixels, int yPixels) {
+            xOffset = clamp(x, 0f, 1f);
+            yOffset = clamp(y, 0f, 1f);
+            drawFrame();
         }
 
         private void loadWallpaper() {
@@ -160,13 +174,13 @@ public class Wall extends WallpaperService {
 
             float[] rotationMatrix = new float[9];
             float[] remappedMatrix = new float[9];
+            float[] orientation = new float[3];
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values);
 
             int axisX = SensorManager.AXIS_X;
             int axisY = SensorManager.AXIS_Y;
             try {
-                WindowManager wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-                int rotation = wm.getDefaultDisplay().getRotation();
+                int rotation = windowManager.getDefaultDisplay().getRotation();
                 if (rotation == android.view.Surface.ROTATION_90) {
                     axisX = SensorManager.AXIS_Y;
                     axisY = SensorManager.AXIS_MINUS_X;
@@ -184,18 +198,25 @@ public class Wall extends WallpaperService {
             if (!SensorManager.remapCoordinateSystem(rotationMatrix, axisX, axisY, remappedMatrix)) {
                 return;
             }
-            // The gravity vector in display coordinates avoids Euler-angle
-            // discontinuities and treats left/right and up/down symmetrically.
-            float tiltX = remappedMatrix[6];
-            float tiltY = remappedMatrix[7];
+            SensorManager.getOrientation(remappedMatrix, orientation);
+
+            // Android's display-relative roll and pitch provide independent
+            // horizontal and vertical channels. The previous matrix-row approach
+            // made horizontal movement almost invisible on some portrait devices.
+            float roll = orientation[2];
+            float pitch = orientation[1];
+
             if (!calibrated) {
-                baseRoll = tiltX;
-                basePitch = tiltY;
+                baseRoll = roll;
+                basePitch = pitch;
                 calibrated = true;
                 return;
             }
-            targetX = clamp((tiltX - baseRoll) / 0.55f, -1f, 1f);
-            targetY = clamp(-(tiltY - basePitch) / 0.55f, -1f, 1f);
+
+            float deltaRoll = wrapAngle(roll - baseRoll);
+            float deltaPitch = wrapAngle(pitch - basePitch);
+            targetX = clamp(-deltaRoll / 0.48f, -1f, 1f);
+            targetY = clamp(deltaPitch / 0.48f, -1f, 1f);
         }
 
         private float wrapAngle(float value) {
@@ -206,15 +227,32 @@ public class Wall extends WallpaperService {
             return Math.max(min, Math.min(max, value));
         }
 
-        @Override
-        public void onAccuracyChanged(Sensor sensor, int accuracy) { }
+        private RectF visibleViewport(Canvas canvas) {
+            DisplayMetrics metrics = new DisplayMetrics();
+            Display display = windowManager != null ? windowManager.getDefaultDisplay() : null;
+            if (display != null) {
+                display.getRealMetrics(metrics);
+            } else {
+                metrics.setTo(getResources().getDisplayMetrics());
+            }
+
+            // The wallpaper surface may be wider than the physical screen because
+            // launchers reserve space for horizontal home-screen scrolling.
+            float viewportWidth = Math.min(canvas.getWidth(), metrics.widthPixels);
+            float viewportHeight = Math.min(canvas.getHeight(), metrics.heightPixels);
+            float extraX = Math.max(0f, canvas.getWidth() - viewportWidth);
+            float extraY = Math.max(0f, canvas.getHeight() - viewportHeight);
+            float left = extraX * xOffset;
+            float top = extraY * yOffset;
+            return new RectF(left, top, left + viewportWidth, top + viewportHeight);
+        }
 
         private void drawFrame() {
             if (!visible) return;
 
-            // Fast damping reduces visible lag without making the movement twitchy.
-            currentX += (targetX - currentX) * 0.72f;
-            currentY += (targetY - currentY) * 0.72f;
+            // Low-latency smoothing without direction-specific scaling.
+            currentX += (targetX - currentX) * 0.58f;
+            currentY += (targetY - currentY) * 0.58f;
 
             SurfaceHolder holder = getSurfaceHolder();
             Canvas canvas = null;
@@ -223,36 +261,45 @@ public class Wall extends WallpaperService {
                 if (canvas != null) {
                     canvas.drawColor(0xff10151c);
                     if (background != null && !background.isRecycled()) {
-                        float width = canvas.getWidth();
-                        float height = canvas.getHeight();
-                        float scale = Math.max(width / background.getWidth(),
-                                height / background.getHeight()) * 1.15f;
+                        RectF viewport = visibleViewport(canvas);
+                        float viewportWidth = viewport.width();
+                        float viewportHeight = viewport.height();
+
+                        // CONTAIN, not CENTER_CROP: keep the complete photo/object
+                        // visible on the phone. The 0.90 factor makes the subject
+                        // look a little farther away and leaves room for parallax.
+                        float scale = Math.min(viewportWidth / background.getWidth(),
+                                viewportHeight / background.getHeight()) * 0.90f;
                         float bitmapWidth = background.getWidth() * scale;
                         float bitmapHeight = background.getHeight() * scale;
-                        float centerLeft = (width - bitmapWidth) / 2f;
-                        float centerTop = (height - bitmapHeight) / 2f;
-                        // Equal travel in both directions; independent of image aspect ratio.
-                        // Read at render time so the slider changes the active wallpaper.
+                        float centerLeft = viewport.centerX() - bitmapWidth / 2f;
+                        float centerTop = viewport.centerY() - bitmapHeight / 2f;
+
+                        // Read live settings at render time so slider changes apply
+                        // immediately, without restarting the wallpaper service.
                         float strength = getSharedPreferences("wall", MODE_PRIVATE)
                                 .getInt("strength", 8) / 20f;
-                        float screenWidth = getResources().getDisplayMetrics().widthPixels;
-                        float screenHeight = getResources().getDisplayMetrics().heightPixels;
-                        // Use the display, not the oversized launcher surface, as the unit.
-                        float dx = currentX * screenWidth * 0.012f * strength;
-                        float dy = currentY * screenHeight * 0.012f * strength;
+                        float travelX = viewportWidth * 0.018f * strength;
+                        float travelY = viewportHeight * 0.018f * strength;
+                        float dx = currentX * travelX;
+                        float dy = currentY * travelY;
+
                         boolean layered = foreground != null && !foreground.isRecycled();
-                        float bgFactor = layered ? 0.15f : 1f;
-                        float left = centerLeft + dx * bgFactor;
-                        float top = centerTop + dy * bgFactor;
+                        float backgroundFactor = layered ? 0.12f : 0.55f;
+                        float left = centerLeft + dx * backgroundFactor;
+                        float top = centerTop + dy * backgroundFactor;
+
                         canvas.drawBitmap(background, null,
                                 new RectF(left, top, left + bitmapWidth, top + bitmapHeight),
                                 backgroundPaint);
+
                         if (layered) {
                             float fgLeft = centerLeft + dx;
                             float fgTop = centerTop + dy;
                             canvas.drawBitmap(foreground, null,
-                                    new RectF(fgLeft, fgTop, fgLeft + bitmapWidth,
-                                            fgTop + bitmapHeight), foregroundPaint);
+                                    new RectF(fgLeft, fgTop,
+                                            fgLeft + bitmapWidth, fgTop + bitmapHeight),
+                                    foregroundPaint);
                         }
                     }
                 }
